@@ -172,12 +172,13 @@ export function startSecondarySubtitles(ctx: {
     const current = load;
     if (!current || !isSubtitleResult(detail) || detail.requestId !== requestId ||
       selectedPath !== `/watch/${detail.episodeId}` || location.pathname !== selectedPath) return;
-    if (detail.loading) {
+    if (detail.status === 'loading') {
       setNotice(browser.i18n.getMessage('loading', current.choice.label));
       return;
     }
-    let result: { xml?: string; error?: string } = detail;
-    if (typeof detail.fallbackUrl === 'string') {
+    let xml = detail.status === 'success' ? detail.xml : undefined;
+    let error = detail.status === 'pending' || detail.status === 'error' ? detail.error : undefined;
+    if (detail.status === 'fallback') {
       subtitleLog('info', 'Retrying download in the extension background', { requestId: detail.requestId });
       try {
         const response: unknown = await browser.runtime.sendMessage({
@@ -185,16 +186,20 @@ export function startSecondarySubtitles(ctx: {
           url: detail.fallbackUrl,
         });
         if (load !== current || detail.requestId !== requestId || location.pathname !== selectedPath) return;
-        result = isSubtitleDownloadResult(response)
-          ? response : { error: 'Invalid response from the background subtitle service' };
+        if (isSubtitleDownloadResult(response)) {
+          if ('xml' in response) xml = response.xml;
+          else error = response.error;
+        } else {
+          error = 'Invalid response from the background subtitle service';
+        }
       } catch {
-        result = { error: 'Background subtitle service unavailable. Reload the extension' };
+        error = 'Background subtitle service unavailable. Reload the extension';
       }
     }
 
     if (load !== current || detail.requestId !== requestId || location.pathname !== selectedPath) return;
     window.clearTimeout(loadTimer);
-    const parsed = typeof result.xml === 'string' ? parseTtml(result.xml) : [];
+    const parsed = xml ? parseTtml(xml) : [];
     if (parsed.length) {
       load = undefined;
       setNotice('');
@@ -219,7 +224,7 @@ export function startSecondarySubtitles(ctx: {
           hasActiveCue, overlayVisible: view.isSubtitleVisible(),
         });
       }
-    } else if (detail.tracksPending && current.attempts < 5) {
+    } else if (detail.status === 'pending' && current.attempts < 5) {
       current.waitingForTracks = true;
       subtitleLog('info', 'Subtitle tracks are pending. Waiting to retry', {
         requestId: detail.requestId, label: current.choice.label, attempt: current.attempts,
@@ -230,23 +235,24 @@ export function startSecondarySubtitles(ctx: {
     } else {
       load = undefined;
       let message = browser.i18n.getMessage('loadFailed');
-      if (detail.languageUnavailable) {
+      const reason = detail.status === 'pending' || detail.status === 'error' ? detail.reason : undefined;
+      if (reason === 'language-unavailable') {
         if (!current.savePreference) {
           unavailablePreferenceId = current.choice.id;
           show('', []);
         }
         message = browser.i18n.getMessage('languageUnavailable', current.choice.label);
-      } else if (detail.unsupportedProfile) {
+      } else if (reason === 'unsupported-format') {
         message = browser.i18n.getMessage('formatUnavailable', current.choice.label);
-      } else if (detail.trackWithoutUrl) {
+      } else if (reason === 'resource-unavailable') {
         message = browser.i18n.getMessage('fileUnavailable', current.choice.label);
-      } else if (detail.tracksPending) {
+      } else if (reason === 'tracks-unavailable') {
         message = browser.i18n.getMessage('trackUnavailable', current.choice.label);
       }
       setNotice(message, true);
       subtitleLog('warn', 'Could not switch secondary subtitles', {
         requestId: detail.requestId, label: current.choice.label,
-        reason: result.error ?? 'No usable TTML cues',
+        reason: error ?? 'No usable TTML cues',
         playbackTime: video?.currentTime, activeSelection: selected || 'Off',
       });
     }

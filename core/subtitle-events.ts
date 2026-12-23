@@ -11,19 +11,21 @@ export interface SubtitleSelection {
   language?: string;
 }
 
-export interface SubtitleResult {
+const pendingReasons = ['tracks-unavailable', 'resource-unavailable'] as const;
+const errorReasons = ['language-unavailable', 'unsupported-format', 'resource-unavailable', 'download-failed'] as const;
+
+export type SubtitleResultPayload =
+  | { status: 'loading' }
+  | { status: 'success'; xml: string }
+  | { status: 'fallback'; fallbackUrl: string }
+  | { status: 'pending'; reason: typeof pendingReasons[number]; error: string }
+  | { status: 'error'; reason: typeof errorReasons[number]; error: string };
+
+export type SubtitleResult = SubtitleResultPayload & {
   requestId: number;
   episodeId: string;
   language?: string;
-  xml?: string;
-  error?: string;
-  fallbackUrl?: string;
-  tracksPending?: boolean;
-  trackWithoutUrl?: boolean;
-  unsupportedProfile?: boolean;
-  languageUnavailable?: boolean;
-  loading?: boolean;
-}
+};
 
 function hasRequestId(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
@@ -44,17 +46,24 @@ export function isSubtitleSelection(value: unknown): value is SubtitleSelection 
 
 export function isSubtitleResult(value: unknown): value is SubtitleResult {
   if (!value || typeof value !== 'object') return false;
-  const { requestId, episodeId, language, xml, error, fallbackUrl, loading,
-    tracksPending, trackWithoutUrl, unsupportedProfile, languageUnavailable } = value as Partial<SubtitleResult>;
+  const { requestId, episodeId, language, status, xml, fallbackUrl, reason, error } =
+    value as Record<string, unknown>;
   if (!hasRequestId(requestId) || !isEpisodeId(episodeId)
-    || (language !== undefined && typeof language !== 'string')
-    || (error !== undefined && typeof error !== 'string')
-    || ![loading, tracksPending, trackWithoutUrl, unsupportedProfile, languageUnavailable]
-      .every((flag) => flag === undefined || typeof flag === 'boolean')) return false;
+    || (language !== undefined && typeof language !== 'string')) return false;
 
-  const failed = error !== undefined || tracksPending || trackWithoutUrl || unsupportedProfile || languageUnavailable;
-  if (loading) return xml === undefined && fallbackUrl === undefined && !failed;
-  if (xml !== undefined) return isSubtitleXml(xml) && fallbackUrl === undefined && !failed;
-  if (fallbackUrl !== undefined) return Boolean(parseBackgroundSubtitleUrl(fallbackUrl)) && !failed;
-  return Boolean(failed);
+  switch (status) {
+    case 'loading':
+      return xml === undefined && fallbackUrl === undefined && reason === undefined && error === undefined;
+    case 'success':
+      return fallbackUrl === undefined && reason === undefined && error === undefined && isSubtitleXml(xml);
+    case 'fallback':
+      return xml === undefined && reason === undefined && error === undefined
+        && Boolean(parseBackgroundSubtitleUrl(fallbackUrl));
+    case 'pending':
+    case 'error':
+      return xml === undefined && fallbackUrl === undefined && typeof error === 'string'
+        && (status === 'pending' ? pendingReasons : errorReasons).some((allowed) => reason === allowed);
+    default:
+      return false;
+  }
 }

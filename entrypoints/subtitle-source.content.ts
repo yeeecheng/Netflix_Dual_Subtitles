@@ -6,7 +6,7 @@ import { createTrackPreparation } from '../integrations/netflix/track-preparatio
 
 import {
   subtitleResultEvent, subtitleSelectionEvent, subtitleTracksReadyEvent,
-  isSubtitleSelection, type SubtitleResult,
+  isSubtitleSelection, type SubtitleResult, type SubtitleResultPayload,
 } from '../core/subtitle-events';
 
 function subtitleUrl(download?: SubtitleDownload) {
@@ -226,9 +226,9 @@ export default defineContentScript({
       };
 
       let resolvedTrack: NetflixTrack | undefined;
-      const send = (result: Omit<SubtitleResult, 'requestId' | 'episodeId' | 'language'>) => {
+      const send = (result: SubtitleResultPayload) => {
         if (activeRequest !== controller || controller.signal.aborted) return;
-        if (!result.loading) activeRequest = undefined;
+        if (result.status !== 'loading') activeRequest = undefined;
         if (location.pathname !== `/watch/${episodeId}`) return;
         window.dispatchEvent(new CustomEvent<SubtitleResult>(subtitleResultEvent, {
           detail: { requestId, episodeId, language: resolvedTrack?.language ?? resolvedTrack?.bcp47, ...result },
@@ -286,7 +286,7 @@ export default defineContentScript({
             };
 
             resource = await prepareTrack(episodeId, requestedTrack, getResource, controller.signal, () => {
-              send({ loading: true });
+              send({ status: 'loading' });
             }, log);
             if (controller.signal.aborted) return;
             if (resource) resolvedTrack = requestedTrack;
@@ -300,25 +300,27 @@ export default defineContentScript({
             );
             const trackWithoutUrl = manifestTracks.length > 0 || playerTracks.length > 0;
             if (!trackWithoutUrl && session?.tracks.length) {
-              send({ languageUnavailable: true, error: 'Selected subtitle language is unavailable for this video' });
+              send({ status: 'error', reason: 'language-unavailable', error: 'Selected subtitle language is unavailable for this video' });
               return;
             }
             if (availableProfiles.length) {
               send({
-                unsupportedProfile: true,
+                status: 'error',
+                reason: 'unsupported-format',
                 error: `No usable text subtitle resource (profiles: ${availableProfiles.join(', ')})`,
               });
               return;
             }
-            send({
-              tracksPending: !requestedTrack,
-              trackWithoutUrl,
-              error: trackWithoutUrl
-                ? (manifestTracks.some((track) => track.hydrated === false)
-                  ? 'Track is listed, but its URL is pending'
-                  : 'Found the track, but Netflix has not provided a URL')
-                : 'No matching text subtitle track available yet',
-            });
+            const error = trackWithoutUrl
+              ? (manifestTracks.some((track) => track.hydrated === false)
+                ? 'Track is listed, but its URL is pending'
+                : 'Found the track, but Netflix has not provided a URL')
+              : 'No matching text subtitle track available yet';
+            if (requestedTrack) {
+              send({ status: 'error', reason: 'resource-unavailable', error });
+            } else {
+              send({ status: 'pending', reason: trackWithoutUrl ? 'resource-unavailable' : 'tracks-unavailable', error });
+            }
             return;
           }
         } catch (error) {
@@ -326,7 +328,7 @@ export default defineContentScript({
             stage,
             errorName: error instanceof Error ? error.name : undefined,
           });
-          send({ tracksPending: true, error: `Secondary subtitles are temporarily unavailable (${stage})` });
+          send({ status: 'pending', reason: 'tracks-unavailable', error: `Secondary subtitles are temporarily unavailable (${stage})` });
           return;
         }
       }
@@ -334,7 +336,7 @@ export default defineContentScript({
       if (controller.signal.aborted) return;
       const url = parseSubtitleUrl(resource);
       if (!url) {
-        send({ error: 'Unexpected subtitle origin' });
+        send({ status: 'error', reason: 'download-failed', error: 'Unexpected subtitle origin' });
         return;
       }
       log('Received subtitle URL. Starting download', {
@@ -342,14 +344,14 @@ export default defineContentScript({
         trackType: resolvedTrack?.rawTrackType,
         trackVariant: resolvedTrack?.trackVariant,
       });
-      send({ loading: true });
+      send({ status: 'loading' });
       const result = await downloadSubtitle(url, controller.signal);
       if ('xml' in result) {
-        send({ xml: result.xml });
+        send({ status: 'success', xml: result.xml });
       } else if (result.code === 'network' && parseBackgroundSubtitleUrl(resource)) {
-        send({ fallbackUrl: resource });
+        send({ status: 'fallback', fallbackUrl: resource });
       } else {
-        send({ error: result.error });
+        send({ status: 'error', reason: 'download-failed', error: result.error });
       }
     });
   },

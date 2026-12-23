@@ -373,9 +373,9 @@ test('malformed selection and result events do not interrupt a valid download', 
       window.dispatchEvent(new CustomEvent('netflix-dual-subtitles:select', { detail }));
     }
     for (const detail of [
-      { requestId, episodeId, xml: 42 },
-      { requestId, episodeId, fallbackUrl: 'https://example.com/' },
-      { requestId, episodeId, loading: 'yes' },
+      { requestId, episodeId, status: 'success', xml: 42 },
+      { requestId, episodeId, status: 'fallback', fallbackUrl: 'https://example.com/' },
+      { requestId, episodeId, status: 'pending', reason: 'unknown', error: 'malformed reason' },
     ]) {
       window.dispatchEvent(new CustomEvent('netflix-dual-subtitles:result', { detail }));
     }
@@ -445,4 +445,26 @@ test('turning secondary subtitles off during a temporary switch restores the pri
   assert.deepEqual(await page.evaluate(() => window.nativeTrackChanges.map(({ id }) => id)), ['id', 'primary']);
   assert.deepEqual(requested, ['111-es']);
   assert.deepEqual(errors, []);
+});
+
+test('a listed track without a URL stays pending and retries when its metadata arrives', async (t) => {
+  const { page, menu, open, requested } = await setup(t);
+  await open('111', [spanish], true);
+  await page.evaluate((track) => {
+    window.fixturePendingReason = undefined;
+    window.addEventListener('netflix-dual-subtitles:result', ({ detail }) => {
+      if (detail.status === 'pending') window.fixturePendingReason = detail.reason;
+    });
+    JSON.parse(JSON.stringify({ result: {
+      movieId: '111',
+      textTracks: [{ ...track, language: track.bcp47, hydrated: false }],
+    } }));
+  }, spanish);
+  await menu.getByRole('button', { name: '西班牙語', exact: true }).click();
+  await page.waitForFunction(() => window.fixturePendingReason === 'resource-unavailable');
+  await menu.getByRole('status').getByText('正在載入副字幕：西班牙語').waitFor();
+  assert.deepEqual(requested, []);
+  await page.evaluate(() => window.publishFixtureTracks());
+  await page.getByText('111-es', { exact: true }).waitFor();
+  assert.deepEqual(requested, ['111-es']);
 });
