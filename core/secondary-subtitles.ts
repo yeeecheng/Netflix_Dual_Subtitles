@@ -29,6 +29,7 @@ export function startSecondarySubtitles(ctx: {
   let hasActiveCue = false;
   let noticeTimer: number | undefined;
   let selectedPath = location.pathname;
+  let unavailablePreferenceId: string | undefined;
   let requestId = 0;
   let loadTimer: number | undefined;
   let cueTimer: number | undefined;
@@ -123,15 +124,23 @@ export function startSecondarySubtitles(ctx: {
   };
 
   const restorePreference = () => {
-    if (!disposed && preference.id && !selected && !load && video?.isConnected
-      && video.readyState >= HTMLMediaElement.HAVE_METADATA && selectedPath.startsWith('/watch/')) {
-      loadChoice(preference, false);
-    }
+
+    if(disposed) return;
+    if(!preference.id) return;
+    if(selected || load) return;
+    if(unavailablePreferenceId == preference.id) return;
+    if(!video?.isConnected) return
+    if(video.readyState < HTMLMediaElement.HAVE_METADATA) return;
+    if(!selectedPath.startsWith('/watch/')) return;
+
+    loadChoice(preference, false);
+    
   };
 
   const updateEpisode = (restore = true) => {
     if (location.pathname === selectedPath) return;
     selectedPath = location.pathname;
+    unavailablePreferenceId = undefined;
     cache.clear();
     loadChoice({ id: '', label: '' }, false);
     if (restore) restorePreference();
@@ -149,6 +158,7 @@ export function startSecondarySubtitles(ctx: {
 
   const select = (id: string, label: string) => {
     updateEpisode(false);
+    unavailablePreferenceId = undefined;
     subtitleLog('info', 'Secondary subtitle option selected', {
       requestId: requestId + 1, episodeId: selectedPath.split('/')[2],
       label, previousSelection: selected || 'Off', playbackTime: video?.currentTime,
@@ -218,7 +228,7 @@ export function startSecondarySubtitles(ctx: {
       let message = browser.i18n.getMessage('loadFailed');
       if (detail.languageUnavailable) {
         if (!current.savePreference) {
-          remember({ id: '', label: '' });
+          unavailablePreferenceId = current.choice.id;
           show('', []);
         }
         message = browser.i18n.getMessage('languageUnavailable', current.choice.label);

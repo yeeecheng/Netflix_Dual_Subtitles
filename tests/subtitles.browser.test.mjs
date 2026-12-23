@@ -213,7 +213,7 @@ test('manual choice waits for metadata, displays cues, and never prefetches unto
   assert.deepEqual(errors, []);
 });
 
-test('an unavailable preference stays off on later titles, and lazy selection restores the primary', async (t) => {
+test('an unavailable preference is restored on supported titles, and lazy selection restores the primary', async (t) => {
   const { page, menu, open, requested, errors } = await setup(t, {
     id: '西班牙語', label: '西班牙語', language: 'es',
   });
@@ -229,7 +229,8 @@ test('an unavailable preference stays off on later titles, and lazy selection re
   await menu.getByRole('button', { name: '關閉', pressed: true }).waitFor();
 
   await open('333', [spanish, french, indonesian]);
-  await menu.getByRole('button', { name: '關閉', pressed: true }).waitFor();
+  await page.getByText('333-es', { exact: true }).waitFor();
+  await menu.getByRole('button', { name: '西班牙語', pressed: true }).waitFor();
   await menu.getByRole('button', { name: '印尼語', exact: true }).click();
   await page.getByText('333-id', { exact: true }).waitFor();
   await menu.getByRole('button', { name: '印尼語', pressed: true }).waitFor();
@@ -237,7 +238,7 @@ test('an unavailable preference stays off on later titles, and lazy selection re
     { id: 'id', masked: true },
     { id: 'primary', masked: true },
   ]);
-  assert.deepEqual(requested, ['111-es', '112-es', '333-id']);
+  assert.deepEqual(requested, ['111-es', '112-es', '333-es','333-id']);
   assert.deepEqual(errors, []);
 });
 
