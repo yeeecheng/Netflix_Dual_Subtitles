@@ -1,0 +1,48 @@
+name: Release Chrome extension
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Check version
+        run: |
+          version="$(node -p 'require("./package.json").version')"
+          if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME must match package.json version v$version"
+            exit 1
+          fi
+      - run: npm ci
+      - name: Build ZIP
+        run: |
+          npm run zip
+          mv .output/*-chrome.zip .output/netflix-dual-subtitles-chrome.zip
+          unzip -t .output/netflix-dual-subtitles-chrome.zip
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" .output/netflix-dual-subtitles-chrome.zip \
+            --verify-tag \
+            --title "Netflix Dual Subtitles $GITHUB_REF_NAME" \
+            --generate-notes
