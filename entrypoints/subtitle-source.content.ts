@@ -16,9 +16,11 @@ export default defineContentScript({
   world: 'MAIN',
 
   main() {
-    const getManifestTracks = installManifestReader((episodeId) => {
-      if (location.pathname.split('/')[2] === episodeId) {
-        window.dispatchEvent(new Event(subtitleTracksReadyEvent));
+    const getManifestTracks = installManifestReader((episodeId, catalogChanged) => {
+      if (location.pathname === `/watch/${episodeId}`) {
+        window.dispatchEvent(new CustomEvent(subtitleTracksReadyEvent, {
+          detail: { episodeId, catalogChanged },
+        }));
       }
     });
     let activeRequest: AbortController | undefined;
@@ -101,11 +103,18 @@ export default defineContentScript({
               return trackId == null ? undefined : getLoadedTrackUrl(latest?.state, trackId);
             };
 
-            resource = await prepareTrack(episodeId, requestedTrack, getResource, controller.signal, () => {
+            const preparation = await prepareTrack(episodeId, requestedTrack, getResource, controller.signal, () => {
               send({ status: 'loading' });
             }, log);
             if (controller.signal.aborted) return;
-            if (resource) resolvedTrack = requestedTrack;
+            if (preparation.status === 'pending') {
+              send({ status: 'pending', reason: 'tracks-unavailable', error: 'Waiting for the current player operation' });
+              return;
+            }
+            if (preparation.status === 'ready') {
+              resource = preparation.url;
+              resolvedTrack = requestedTrack;
+            }
           }
           if (!resource) {
             const availableProfiles = manifestTracks.flatMap((track) =>
@@ -116,7 +125,11 @@ export default defineContentScript({
             );
             const trackWithoutUrl = manifestTracks.length > 0 || playerTracks.length > 0;
             if (!trackWithoutUrl && session?.tracks.length) {
-              send({ status: 'error', reason: 'language-unavailable', error: 'Selected subtitle language is unavailable for this video' });
+              send({
+                status: 'pending',
+                reason: 'language-not-listed',
+                error: 'Selected subtitle language is not in the current track list',
+              });
               return;
             }
             if (availableProfiles.length) {

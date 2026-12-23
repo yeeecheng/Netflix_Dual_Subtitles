@@ -11,8 +11,8 @@ export interface SubtitleSelection {
   language?: string;
 }
 
-const pendingReasons = ['tracks-unavailable', 'resource-unavailable'] as const;
-const errorReasons = ['language-unavailable', 'unsupported-format', 'resource-unavailable', 'download-failed'] as const;
+const pendingReasons = ['tracks-unavailable', 'resource-unavailable', 'language-not-listed'] as const;
+const errorReasons = ['unsupported-format', 'resource-unavailable', 'download-failed'] as const;
 
 export type SubtitleResultPayload =
   | { status: 'loading' }

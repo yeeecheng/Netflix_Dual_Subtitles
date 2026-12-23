@@ -115,7 +115,7 @@ export function startSecondarySubtitles(
 
     const current: SubtitleLoad = { choice, savePreference, attempts: 0 };
     load = current;
-    setNotice(savePreference ? browser.i18n.getMessage('loading', choice.label) : '');
+    setNotice(browser.i18n.getMessage('loading', choice.label));
     requestTrack(current);
   };
 
@@ -144,6 +144,17 @@ export function startSecondarySubtitles(
     } else {
       restorePreference();
     }
+  };
+
+  const onManifestTracksReady = (event: Event) => {
+    const detail: unknown = (event as CustomEvent<unknown>).detail;
+    if (detail && typeof detail === 'object' && 'episodeId' in detail
+      && typeof detail.episodeId === 'string' && location.pathname === `/watch/${detail.episodeId}`
+      && 'catalogChanged' in detail && detail.catalogChanged === true) {
+      // The player may have delivered another batch after the bounded retry window.
+      unavailablePreferenceId = undefined;
+    }
+    onTracksReady();
   };
 
   const select = (id: string, label: string) => {
@@ -225,7 +236,7 @@ export function startSecondarySubtitles(
       load = undefined;
       let message = browser.i18n.getMessage('loadFailed');
       const reason = detail.status === 'pending' || detail.status === 'error' ? detail.reason : undefined;
-      if (reason === 'language-unavailable') {
+      if (reason === 'language-not-listed') {
         if (!current.savePreference) {
           unavailablePreferenceId = current.choice.id;
           show('', []);
@@ -248,7 +259,7 @@ export function startSecondarySubtitles(
   };
 
   window.addEventListener(subtitleResultEvent, onResult);
-  window.addEventListener(subtitleTracksReadyEvent, onTracksReady);
+  window.addEventListener(subtitleTracksReadyEvent, onManifestTracksReady);
 
   function renderSubtitle() {
     window.clearTimeout(cueTimer);
@@ -317,7 +328,7 @@ export function startSecondarySubtitles(
     playbackEvents.forEach((event) => video?.removeEventListener(event, renderSubtitle));
     video?.removeEventListener('loadedmetadata', onTracksReady);
     window.removeEventListener(subtitleResultEvent, onResult);
-    window.removeEventListener(subtitleTracksReadyEvent, onTracksReady);
+    window.removeEventListener(subtitleTracksReadyEvent, onManifestTracksReady);
     view.dispose();
   });
 

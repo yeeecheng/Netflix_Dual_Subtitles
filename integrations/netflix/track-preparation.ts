@@ -6,6 +6,12 @@ const resourceWaitMs = 3500;
 const resourcePollMs = 125;
 const primaryMenuSettleMs = 80;
 
+type LogStage = (stage: string, status?: Record<string, unknown>) => void;
+type TrackPreparation =
+  | { status: 'ready'; url: string }
+  | { status: 'pending' }
+  | { status: 'unavailable' };
+
 function wait(ms: number, signal: AbortSignal): Promise<void> {
   if (signal.aborted) return Promise.resolve();
   return new Promise((resolve) => {
@@ -19,11 +25,41 @@ function wait(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+async function settlesWithin(operation: Promise<unknown>) {
+  let timer: number | undefined;
+  try {
+    return await Promise.race([
+      operation.then(() => true),
+      new Promise<false>((resolve) => {
+        timer = window.setTimeout(() => resolve(false), playerOperationTimeoutMs);
+      }),
+    ]);
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
 export function createTrackPreparation() {
   let queue: Promise<unknown> = Promise.resolve();
-  // Netflix offers no cancellation for this API. A timed-out operation could still
-  // change the player later, so do not issue another temporary switch on that player.
-  const uncertainPlayers = new WeakSet<object>();
+  const sessionsSettling = new Set<string>();
+  let primarySelectionRevision = 0;
+  const notePrimarySelection = (event: Event) => {
+    if (!event.isTrusted || (event instanceof KeyboardEvent && ![' ', 'Enter'].includes(event.key))) return;
+    if (event.target instanceof Element && event.target.closest('[data-uia^="subtitle-item-"]')) {
+      primarySelectionRevision++;
+    }
+  };
+  document.addEventListener('click', notePrimarySelection, true);
+  document.addEventListener('keydown', notePrimarySelection, true);
+  function waitForLateOperation(session: string, operation: Promise<unknown>, log: LogStage) {
+    // Keep this session serialized until Netflix's original operation actually finishes.
+    sessionsSettling.add(session);
+    void operation.catch(() => {
+      log('Late player operation failed');
+    }).finally(() => {
+      sessionsSettling.delete(session);
+    });
+  }
 
   return function prepareTrack(
     episodeId: string,
@@ -31,72 +67,70 @@ export function createTrackPreparation() {
     getResource: () => string | undefined,
     signal: AbortSignal,
     onLoading: () => void,
-    log: (stage: string, status?: Record<string, unknown>) => void,
+    log: LogStage,
   ) {
     const isCurrentEpisode = () => location.pathname === `/watch/${episodeId}`;
-    const operation = queue.then(async () => {
-      if (signal.aborted || !isCurrentEpisode()) return;
+    const operation = queue.then(async (): Promise<TrackPreparation> => {
+      if (signal.aborted || !isCurrentEpisode()) return { status: 'unavailable' };
       const available = getResource();
-      if (available) return available;
+      if (available) return { status: 'ready', url: available };
 
       const playback = getPlayerTracks(episodeId);
-      const player = playback?.player;
-      const setTrack = player?.setTimedTextTrack;
-      if (!player || !setTrack || uncertainPlayers.has(player)) return;
+      if (!playback?.player.setTimedTextTrack) return { status: 'unavailable' };
+      const { player, session } = playback;
+      if (sessionsSettling.has(session)) return { status: 'pending' };
 
       const active = player.getTimedTextTrack?.();
-      const previous = active === null ? playback?.offTrack : active;
-      if (!previous) return;
+      const previous = active === null ? playback.offTrack : active;
+      if (!previous) return { status: 'unavailable' };
 
-      const switchTrack = async (choice: NetflixTrack) => {
-        let timer: number | undefined;
-        try {
-          const completed = await Promise.race([
-            Promise.resolve(setTrack.call(player, choice)).then(() => true),
-            new Promise<false>((resolve) => {
-              timer = window.setTimeout(() => {
-                uncertainPlayers.add(player);
-                resolve(false);
-              }, playerOperationTimeoutMs);
-            }),
-          ]);
-          if (!completed) log('Player operation timed out; temporary switching is disabled for this player');
-          return completed;
-        } finally {
-          window.clearTimeout(timer);
+      const initialRevision = primarySelectionRevision;
+      const ownsPrimarySelection = () => isCurrentEpisode() && initialRevision === primarySelectionRevision;
+      const restorePrimary = async () => {
+        if (!ownsPrimarySelection()) return;
+        const latest = getPlayerTracks(episodeId);
+        if (latest?.session !== session) return;
+
+        // Netflix can return different player wrappers for the same active session.
+        const current = latest.player.getTimedTextTrack?.();
+        if (current && trackIdentity(current) === trackIdentity(track)) {
+          await latest.player.setTimedTextTrack?.(previous);
         }
       };
 
-      let userSelectedPrimary = false;
-      const notePrimarySelection = (event: Event) => {
-        if (event.target instanceof Element && event.target.closest('[data-uia^="subtitle-item-"]')) {
-          userSelectedPrimary = true;
-        }
-      };
       const unmask = maskPrimarySubtitle();
-      document.addEventListener('click', notePrimarySelection, true);
+      let restoringAfterTimeout = false;
       try {
         try {
           onLoading();
-          if (!await switchTrack(track)) return;
+          const switching = Promise.resolve(player.setTimedTextTrack?.(track));
+          if (!await settlesWithin(switching)) {
+            restoringAfterTimeout = true;
+            log('Temporary subtitle switch is still pending');
+            // Restore only after the original mutation settles, even if its request was canceled.
+            waitForLateOperation(session, switching.then(restorePrimary, restorePrimary), log);
+            return { status: 'pending' };
+          }
+
           const deadline = performance.now() + resourceWaitMs;
-          while (!signal.aborted && !userSelectedPrimary && isCurrentEpisode() && performance.now() < deadline) {
-            const resource = getResource();
-            if (resource) return resource;
+          while (!signal.aborted && ownsPrimarySelection() && performance.now() < deadline) {
+            const url = getResource();
+            if (url) return { status: 'ready', url };
             await wait(resourcePollMs, signal);
           }
+          return { status: 'unavailable' };
         } finally {
-          if (!uncertainPlayers.has(player) && !userSelectedPrimary && isCurrentEpisode()) {
-            const currentPlayback = getPlayerTracks(episodeId);
-            const current = player.getTimedTextTrack?.();
-            if (currentPlayback?.player === player && currentPlayback.session === playback?.session
-              && current && trackIdentity(current) === trackIdentity(track)) {
-              if (await switchTrack(previous)) await wait(primaryMenuSettleMs, signal);
+          if (!restoringAfterTimeout) {
+            const restoring = restorePrimary();
+            if (await settlesWithin(restoring)) {
+              if (ownsPrimarySelection()) await wait(primaryMenuSettleMs, signal);
+            } else {
+              log('Restoring the primary subtitle is still pending');
+              waitForLateOperation(session, restoring, log);
             }
           }
         }
       } finally {
-        document.removeEventListener('click', notePrimarySelection, true);
         unmask();
       }
     });

@@ -31,7 +31,7 @@ const fixture = `<!doctype html>
 before(async () => {
   browser = await chromium.launch(process.env.CHROME_PATH
     ? { executablePath: process.env.CHROME_PATH }
-    : { channel: 'chrome' });
+    : { channel: process.env.TEST_BROWSER ?? 'chrome' });
 });
 
 after(async () => { await browser?.close(); });
@@ -123,7 +123,10 @@ async function setup(t, preference, responses = {}) {
     window.netflix = { appContext: { state: { playerApp: {
       getAPI: () => ({ videoPlayer: {
         getAllPlayerSessionIds: () => ['current', 'preload'],
-        getVideoPlayerBySessionId: id => id === 'current' ? player : { getMovieId: () => '999' },
+        getVideoPlayerBySessionId: id => {
+          if (id !== 'current') return { getMovieId: () => '999' };
+          return window.freshPlayerWrapper ? { ...player } : player;
+        },
       } }),
       getState: () => ({ videoPlayer: { cadmiumPlayerRepository: { playersById: {
         current: { timedText },
@@ -161,7 +164,8 @@ async function setup(t, preference, responses = {}) {
       document.querySelector('#player').append(menu);
 
       const off = { trackId: 'off', displayName: '關閉', isNoneTrack: true };
-      tracks = delayed ? [] : [off, primary, ...choices];
+      tracks = Array.isArray(delayed) ? [off, primary, ...delayed]
+        : delayed ? [] : [off, primary, ...choices];
       window.publishFixtureTracks = () => {
         tracks = [off, primary, ...choices];
         JSON.parse(JSON.stringify({ result: {
@@ -385,23 +389,47 @@ test('malformed selection and result events do not interrupt a valid download', 
   assert.deepEqual(errors, []);
 });
 
-test('a timed-out player switch releases the mask and cannot start another temporary switch', async (t) => {
+test('a slow player switch retries, restores the primary when it settles and permits another lazy choice', async (t) => {
   const { page, menu, open, requested, errors } = await setup(t);
   const korean = { trackId: 'ko', bcp47: 'ko', displayName: '韓語', lazy: true };
   await open('111', [{ ...indonesian, defer: true }, korean, french]);
+  await page.evaluate(() => {
+    window.addEventListener('netflix-dual-subtitles:result', ({ detail }) => {
+      if (detail.status === 'pending') window.pendingPlayerOperation = true;
+    });
+  });
   await menu.getByRole('button', { name: '印尼語', exact: true }).click();
   await page.locator('[data-dual-subtitle-snapshot]').first().waitFor();
   await page.waitForFunction(() => Boolean(window.completeNativeSwitch));
   await menu.getByRole('button', { name: '韓語', exact: true }).click();
-  await menu.getByRole('status').getByText('Netflix 目前尚未提供「韓語」的字幕檔。').waitFor();
-  assert.equal(await page.locator('[data-dual-subtitle-snapshot]').count(), 0);
+  await page.waitForFunction(() => window.pendingPlayerOperation);
+  await menu.getByRole('status').getByText('正在載入副字幕：韓語').waitFor();
+  await page.locator('[data-dual-subtitle-snapshot]').first().waitFor({ state: 'detached' });
+  assert.deepEqual(await page.evaluate(() => window.nativeTrackChanges.map(({ id }) => id)), ['id']);
+
   await menu.getByRole('button', { name: '法語', exact: true }).click();
   await page.getByText('111-fr', { exact: true }).waitFor();
   await page.evaluate(() => window.completeNativeSwitch());
-  await page.locator('.player-timedtext').getByText('印尼語', { exact: true }).waitFor();
+  await page.waitForFunction(() => window.nativeTrackChanges.at(-1)?.id === 'primary');
+  assert.equal(await page.locator('.player-timedtext').textContent(), '中文（繁體）');
   await menu.getByRole('button', { name: '法語', pressed: true }).waitFor();
-  assert.deepEqual(await page.evaluate(() => window.nativeTrackChanges.map(({ id }) => id)), ['id']);
-  assert.deepEqual(requested, ['111-fr']);
+
+  await menu.getByRole('button', { name: '韓語', exact: true }).click();
+  await page.getByText('111-ko', { exact: true }).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.nativeTrackChanges.map(({ id }) => id)),
+    ['id', 'primary', 'ko', 'primary']);
+  assert.deepEqual(requested, ['111-fr', '111-ko']);
+  assert.deepEqual(errors, []);
+});
+
+test('the primary track is restored when Netflix returns fresh wrappers for the same session', async (t) => {
+  const { page, menu, open, errors } = await setup(t);
+  await page.evaluate(() => { window.freshPlayerWrapper = true; });
+  await open('111', [indonesian]);
+  await menu.getByRole('button', { name: '印尼語', exact: true }).click();
+  await page.getByText('111-id', { exact: true }).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.nativeTrackChanges.map(({ id }) => id)), ['id', 'primary']);
+  assert.equal(await page.locator('.player-timedtext').textContent(), '中文（繁體）');
   assert.deepEqual(errors, []);
 });
 
@@ -464,6 +492,43 @@ test('a listed track without a URL stays pending and retries when its metadata a
   await page.waitForFunction(() => window.fixturePendingReason === 'resource-unavailable');
   await menu.getByRole('status').getByText('正在載入副字幕：西班牙語').waitFor();
   assert.deepEqual(requested, []);
+  await page.evaluate(() => window.publishFixtureTracks());
+  await page.getByText('111-es', { exact: true }).waitFor();
+  assert.deepEqual(requested, ['111-es']);
+});
+
+test('a partial track list on the next title does not disable the saved language', async (t) => {
+  const { page, menu, open, requested, errors } = await setup(t);
+  await open('111', [spanish, french]);
+  await menu.getByRole('button', { name: '西班牙語', exact: true }).click();
+  await page.getByText('111-es', { exact: true }).waitFor();
+  await page.evaluate(() => {
+    window.addEventListener('netflix-dual-subtitles:result', ({ detail }) => {
+      if (detail.episodeId === '222') window.nextTitleResult = detail;
+    });
+  });
+  await open('222', [spanish, french], [french]);
+  await page.waitForFunction(() => window.nextTitleResult?.reason === 'language-not-listed');
+  assert.equal(await page.evaluate(() => window.nextTitleResult.status), 'pending');
+  await menu.getByRole('status').getByText('正在載入副字幕：西班牙語').waitFor();
+  assert.deepEqual(requested, ['111-es']);
+  await menu.getByRole('button', { name: '西班牙語', pressed: true }).waitFor();
+  assert.equal(await menu.getByText('本影片未提供「西班牙語」副字幕。').count(), 0);
+
+  await page.evaluate(() => window.publishFixtureTracks());
+  await page.getByText('222-es', { exact: true }).waitFor();
+  assert.deepEqual(requested, ['111-es', '222-es']);
+  assert.deepEqual(errors, []);
+});
+
+test('a new catalog restores the saved language after the initial retries end', async (t) => {
+  const { page, menu, open, requested } = await setup(t, {
+    id: '西班牙語', label: '西班牙語', language: 'es',
+  });
+  await open('111', [spanish, french], [french]);
+  await menu.getByRole('status').getByText('本影片未提供「西班牙語」副字幕。').waitFor();
+  await menu.getByRole('button', { name: '關閉', pressed: true }).waitFor();
+
   await page.evaluate(() => window.publishFixtureTracks());
   await page.getByText('111-es', { exact: true }).waitFor();
   assert.deepEqual(requested, ['111-es']);

@@ -1,8 +1,16 @@
 import { subtitleLog } from '../../core/subtitle-debug';
 import { mergeTracks } from './tracks';
-import type { NetflixTrack } from './player';
+import { isDialogueTrack, trackIdentity, type NetflixTrack } from './player';
 
-export function installManifestReader(onTracksReady: (episodeId: string) => void) {
+function catalogKey(track: NetflixTrack | undefined) {
+  if (!track) return;
+  return [
+    trackIdentity(track), isDialogueTrack(track), track.language, track.bcp47,
+    track.displayName, track.languageDescription, track.rawTrackType,
+  ].join('|');
+}
+
+export function installManifestReader(onTracksReady: (episodeId: string, catalogChanged: boolean) => void) {
   const parse = JSON.parse;
   const tracksByEpisode = new Map<string, NetflixTrack[]>();
 
@@ -30,6 +38,9 @@ export function installManifestReader(onTracksReady: (episodeId: string) => void
     const previous = tracksByEpisode.get(episodeId) ?? [];
     const merged = mergeTracks(previous, tracks);
 
+    const catalogChanged = merged.length !== previous.length
+      || merged.some((track, index) => catalogKey(track) !== catalogKey(previous[index]));
+
     tracksByEpisode.delete(episodeId);
     tracksByEpisode.set(episodeId, merged);
 
@@ -39,7 +50,7 @@ export function installManifestReader(onTracksReady: (episodeId: string) => void
       tracksByEpisode.delete(oldestEpisode);
     }
 
-    queueMicrotask(() => onTracksReady(episodeId));
+    queueMicrotask(() => onTracksReady(episodeId, catalogChanged));
   };
 
   JSON.parse = function (...args: Parameters<typeof JSON.parse>) {
