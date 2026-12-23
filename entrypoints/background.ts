@@ -1,4 +1,4 @@
-import { downloadSubtitle, parseBackgroundSubtitleUrl, subtitleDownloadError } from '../core/subtitle-download';
+import { downloadSubtitle, parseBackgroundSubtitleUrl, subtitleDownloadError } from '../integrations/netflix/subtitle-download';
 
 export default defineBackground(() => {
   browser.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {

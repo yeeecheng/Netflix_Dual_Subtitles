@@ -5,7 +5,7 @@ import {
   subtitleStyleControls,
   subtitleStyleKey,
   type SubtitleStyle,
-} from '../../core/subtitle-style';
+} from '../../features/settings/subtitle-style';
 import './style.css';
 
 function DefaultMark({ setting }: { setting: keyof SubtitleStyle }) {

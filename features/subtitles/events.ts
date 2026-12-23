@@ -1,4 +1,4 @@
-import { isSubtitleXml, parseBackgroundSubtitleUrl } from './subtitle-download';
+import { isSubtitleXml, parseBackgroundSubtitleUrl } from '../../integrations/netflix/subtitle-download';
 
 export const subtitleSelectionEvent = 'netflix-dual-subtitles:select';
 export const subtitleResultEvent = 'netflix-dual-subtitles:result';

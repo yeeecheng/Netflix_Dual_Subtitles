@@ -1,17 +1,12 @@
-import { isSubtitleDownloadResult } from './subtitle-download';
-import { subtitleDebugEnabled, subtitleLog } from './subtitle-debug';
+import { isSubtitleDownloadResult } from '../../integrations/netflix/subtitle-download';
+import { subtitleDebugEnabled, subtitleLog } from '../../core/subtitle-debug';
 import {
   subtitleResultEvent, subtitleSelectionEvent, subtitleTracksReadyEvent,
   isSubtitleResult, type SubtitleSelection,
-} from './subtitle-events';
+} from './events';
+import { readSubtitlePreference, saveSubtitlePreference, type SubtitleChoice } from '../settings/preferences';
 import { createSubtitleView } from './subtitle-view';
 import { parseTtml, type SubtitleCue } from './ttml';
-
-interface SubtitleChoice {
-  id: string;
-  label: string;
-  language?: string;
-}
 
 interface SubtitleLoad {
   choice: SubtitleChoice;
@@ -20,9 +15,10 @@ interface SubtitleLoad {
   waitingForTracks?: boolean;
 }
 
-export function startSecondarySubtitles(ctx: {
-  onInvalidated: (callback: () => void) => void;
-}) {
+export function startSecondarySubtitles(
+  ctx: { onInvalidated: (callback: () => void) => void },
+  findPlaybackVideo: () => HTMLVideoElement | null,
+) {
   const view = createSubtitleView();
   let cues: SubtitleCue[] = [];
   let video: HTMLVideoElement | null = null;
@@ -39,7 +35,6 @@ export function startSecondarySubtitles(ctx: {
   let preference: SubtitleChoice = { id: '', label: '' };
   let preferenceChanged = false;
   let disposed = false;
-  const preferenceKey = 'secondarySubtitlePreference';
   const cache = new Map<string, { cues: SubtitleCue[]; language?: string }>();
   const listeners = new Set<() => void>();
 
@@ -63,7 +58,7 @@ export function startSecondarySubtitles(ctx: {
   const remember = (choice: SubtitleChoice) => {
     preference = choice;
     preferenceChanged = true;
-    void browser.storage.local.set({ [preferenceKey]: choice }).catch(() => {
+    void saveSubtitlePreference(choice).catch(() => {
       subtitleLog('warn', 'Could not save language preference');
     });
   };
@@ -125,17 +120,11 @@ export function startSecondarySubtitles(ctx: {
   };
 
   const restorePreference = () => {
-
-    if(disposed) return;
-    if(!preference.id) return;
-    if(selected || load) return;
-    if(unavailablePreferenceId == preference.id) return;
-    if(!video?.isConnected) return
-    if(video.readyState < HTMLMediaElement.HAVE_METADATA) return;
-    if(!selectedPath.startsWith('/watch/')) return;
+    if (disposed || !preference.id || selected || load || unavailablePreferenceId === preference.id
+      || !video?.isConnected || video.readyState < HTMLMediaElement.HAVE_METADATA
+      || !selectedPath.startsWith('/watch/')) return;
 
     loadChoice(preference, false);
-    
   };
 
   const updateEpisode = (restore = true) => {
@@ -302,20 +291,7 @@ export function startSecondarySubtitles(ctx: {
 
   const bindVideo = () => {
     updateEpisode();
-    let next: HTMLVideoElement | null = null;
-    if (location.pathname.startsWith('/watch/')) {
-      const videos = [...document.querySelectorAll('video')];
-      next = videos[0] ?? null;
-      if (videos.length > 1) {
-        const visible = videos.filter((element) => element.getClientRects().length > 0);
-        next = visible.find((element) =>
-          element.parentElement?.querySelector('.player-timedtext:not([data-dual-subtitle-snapshot])'),
-        ) ?? visible.reduce<HTMLVideoElement | null>((largest, candidate) =>
-          !largest || candidate.offsetWidth * candidate.offsetHeight > largest.offsetWidth * largest.offsetHeight
-            ? candidate : largest,
-        null) ?? next;
-      }
-    }
+    const next = findPlaybackVideo();
     if (next === video) return;
     playbackEvents.forEach((event) => video?.removeEventListener(event, renderSubtitle));
     video?.removeEventListener('loadedmetadata', onTracksReady);
@@ -328,18 +304,11 @@ export function startSecondarySubtitles(ctx: {
   };
 
   bindVideo();
-  void browser.storage.local.get(preferenceKey).then((stored) => {
-    if (disposed || preferenceChanged) return;
-    const choice = stored[preferenceKey] as Partial<typeof preference> | undefined;
-    if (typeof choice?.id === 'string' && typeof choice.label === 'string') {
-      preference = {
-        id: choice.id,
-        label: choice.label,
-        language: typeof choice.language === 'string' ? choice.language : undefined,
-      };
-      listeners.forEach((listener) => listener());
-      onTracksReady();
-    }
+  void readSubtitlePreference().then((choice) => {
+    if (disposed || preferenceChanged || !choice) return;
+    preference = choice;
+    listeners.forEach((listener) => listener());
+    onTracksReady();
   }).catch(() => subtitleLog('warn', 'Could not read language preference'));
 
   ctx.onInvalidated(() => {

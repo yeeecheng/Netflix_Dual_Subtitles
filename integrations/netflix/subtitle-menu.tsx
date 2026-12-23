@@ -1,7 +1,7 @@
-import { subtitleDebugEnabled, subtitleLog } from './subtitle-debug';
+import { subtitleDebugEnabled, subtitleLog } from '../../core/subtitle-debug';
 import { useSyncExternalStore, type CSSProperties } from 'react';
 import { createRoot } from 'react-dom/client';
-import type { startSecondarySubtitles } from './secondary-subtitles';
+import type { startSecondarySubtitles } from '../../features/subtitles/controller';
 
 interface SubtitleOption {
   id: string;

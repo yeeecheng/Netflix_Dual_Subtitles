@@ -1,6 +1,7 @@
 import { subtitleLog } from '../core/subtitle-debug';
-import { startSecondarySubtitles } from '../core/secondary-subtitles';
-import { attachSubtitleMenu } from '../core/subtitle-menu';
+import { startSecondarySubtitles } from '../features/subtitles/controller';
+import { attachSubtitleMenu } from '../integrations/netflix/subtitle-menu';
+import { findPlaybackVideo } from '../integrations/netflix/player-dom';
 
 export default defineContentScript({
   matches: [
@@ -9,7 +10,7 @@ export default defineContentScript({
   ],
 
   main(ctx) {
-    const subtitles = startSecondarySubtitles(ctx);
+    const subtitles = startSecondarySubtitles(ctx, findPlaybackVideo);
     subtitleLog('info', 'Menu script started');
     let menu: HTMLElement | null = null;
     let detach: (() => void) | undefined;

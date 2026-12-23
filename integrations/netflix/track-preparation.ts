@@ -1,4 +1,4 @@
-import { maskPrimarySubtitle } from '../../core/primary-subtitle-mask';
+import { maskPrimarySubtitle } from './primary-subtitle-mask';
 import { getPlayerTracks, trackIdentity, type NetflixTrack } from './player';
 
 const playerOperationTimeoutMs = 2500;

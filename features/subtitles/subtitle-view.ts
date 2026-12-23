@@ -1,5 +1,5 @@
-import { subtitleLog } from './subtitle-debug';
-import { readSubtitleStyle, subtitleStyleKey } from './subtitle-style';
+import { subtitleLog } from '../../core/subtitle-debug';
+import { readSubtitleStyle, subtitleStyleKey } from '../settings/subtitle-style';
 
 export function createSubtitleView() {
   let video: HTMLVideoElement | null = null;
