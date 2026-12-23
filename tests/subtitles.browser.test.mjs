@@ -106,6 +106,10 @@ async function setup(t, preference, responses = {}) {
           id: track.trackId,
           masked: getComputedStyle(document.querySelector('.player-timedtext')).opacity === '0',
         });
+        if (track.defer) {
+          await new Promise(resolve => { window.completeNativeSwitch = resolve; });
+        }
+        if (track.fail) throw new Error('Fixture track switch failed');
         currentTrack = track;
         document.querySelector('.player-timedtext').textContent = track.displayName;
         if (track.lazy) {
@@ -381,6 +385,37 @@ test('malformed selection and result events do not interrupt a valid download', 
   assert.deepEqual(errors, []);
 });
 
+test('a timed-out player switch releases the mask and cannot start another temporary switch', async (t) => {
+  const { page, menu, open, requested, errors } = await setup(t);
+  const korean = { trackId: 'ko', bcp47: 'ko', displayName: '韓語', lazy: true };
+  await open('111', [{ ...indonesian, defer: true }, korean, french]);
+  await menu.getByRole('button', { name: '印尼語', exact: true }).click();
+  await page.locator('[data-dual-subtitle-snapshot]').first().waitFor();
+  await page.waitForFunction(() => Boolean(window.completeNativeSwitch));
+  await menu.getByRole('button', { name: '韓語', exact: true }).click();
+  await menu.getByRole('status').getByText('Netflix 目前尚未提供「韓語」的字幕檔。').waitFor();
+  assert.equal(await page.locator('[data-dual-subtitle-snapshot]').count(), 0);
+  await menu.getByRole('button', { name: '法語', exact: true }).click();
+  await page.getByText('111-fr', { exact: true }).waitFor();
+  await page.evaluate(() => window.completeNativeSwitch());
+  await page.locator('.player-timedtext').getByText('印尼語', { exact: true }).waitFor();
+  await menu.getByRole('button', { name: '法語', pressed: true }).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.nativeTrackChanges.map(({ id }) => id)), ['id']);
+  assert.deepEqual(requested, ['111-fr']);
+  assert.deepEqual(errors, []);
+});
+
+test('a rejected player switch releases the mask and permits the next selection', async (t) => {
+  const { page, menu, open, errors } = await setup(t);
+  await open('111', [{ ...indonesian, fail: true }, french]);
+  await menu.getByRole('button', { name: '印尼語', exact: true }).click();
+  await page.waitForFunction(() => window.nativeTrackChanges.length > 0);
+  await page.locator('[data-dual-subtitle-snapshot]').first().waitFor({ state: 'detached' });
+  await menu.getByRole('button', { name: '法語', exact: true }).click();
+  await page.getByText('111-fr', { exact: true }).waitFor();
+  assert.deepEqual(errors, []);
+});
+
 test('an oversized response keeps the previous subtitle and does not retry in the background', async (t) => {
   const oversized = '<tt><body><p begin="1s" end="3s">' + 'x'.repeat(4 * 1024 * 1024) + '</p></body></tt>';
   const { page, menu, open, requested, errors } = await setup(t, undefined, { '111-fr': oversized });
@@ -392,5 +427,22 @@ test('an oversized response keeps the previous subtitle and does not retry in th
   await page.getByText('111-es', { exact: true }).waitFor();
   assert.deepEqual(requested, ['111-es', '111-fr']);
   assert.equal(await page.evaluate(() => window.pendingBackground.size), 0);
+  assert.deepEqual(errors, []);
+});
+
+test('turning secondary subtitles off during a temporary switch restores the primary track', async (t) => {
+  const { page, menu, open, requested, errors } = await setup(t);
+  await open('111', [spanish, { ...indonesian, defer: true }]);
+  await menu.getByRole('button', { name: '西班牙語', exact: true }).click();
+  await page.getByText('111-es', { exact: true }).waitFor();
+  await menu.getByRole('button', { name: '印尼語', exact: true }).click();
+  await page.waitForFunction(() => Boolean(window.completeNativeSwitch));
+  await menu.getByRole('button', { name: '關閉', exact: true }).click();
+  await page.evaluate(() => window.completeNativeSwitch());
+  await page.locator('[data-dual-subtitle-snapshot]').first().waitFor({ state: 'detached' });
+  await menu.getByRole('button', { name: '關閉', pressed: true }).waitFor();
+  assert.equal(await page.getByText('111-es', { exact: true }).isVisible(), false);
+  assert.deepEqual(await page.evaluate(() => window.nativeTrackChanges.map(({ id }) => id)), ['id', 'primary']);
+  assert.deepEqual(requested, ['111-es']);
   assert.deepEqual(errors, []);
 });

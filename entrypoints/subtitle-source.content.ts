@@ -1,35 +1,13 @@
 import { subtitleLog } from '../core/subtitle-debug';
 import { downloadSubtitle, parseBackgroundSubtitleUrl, parseSubtitleUrl } from '../core/subtitle-download';
-import { maskPrimarySubtitle } from '../core/primary-subtitle-mask';
+import { getPlayerTracks, isDialogueTrack, trackIdentity,
+  type NetflixTrack, type SubtitleDownload } from '../integrations/netflix/player';
+import { createTrackPreparation } from '../integrations/netflix/track-preparation';
 
 import {
   subtitleResultEvent, subtitleSelectionEvent, subtitleTracksReadyEvent,
   isSubtitleSelection, type SubtitleResult,
 } from '../core/subtitle-events';
-
-interface NetflixTrack {
-  language?: string;
-  bcp47?: string;
-  displayName?: string;
-  trackId?: string | number;
-  id?: string | number;
-  new_track_id?: string | number;
-  trackVariant?: string;
-  hydrated?: boolean;
-  isNoneTrack?: boolean;
-  isForcedNarrative?: boolean;
-  isImageBased?: boolean;
-  languageDescription?: string;
-  rawTrackType?: string;
-  ttDownloadables?: Record<string, SubtitleDownload>;
-  downloadables?: Record<string, SubtitleDownload>;
-}
-
-interface SubtitleDownload {
-  isImage?: boolean;
-  urls?: Array<{ url?: string }>;
-  downloadUrls?: Record<string, string>;
-}
 
 function subtitleUrl(download?: SubtitleDownload) {
   if (!download || download.isImage) return undefined;
@@ -38,11 +16,6 @@ function subtitleUrl(download?: SubtitleDownload) {
     ...Object.values(download.downloadUrls ?? {}),
   ];
   return candidates.find((candidate) => parseSubtitleUrl(candidate));
-}
-
-function isDialogueTrack(track: NetflixTrack) {
-  return !track.isNoneTrack && !track.isForcedNarrative && !track.isImageBased
-    && !/^forced(?:[ _-]?narrative)?$/i.test(track.rawTrackType ?? '');
 }
 
 function hasCcLabel(label: string) {
@@ -69,18 +42,6 @@ function getTextDownload(track: NetflixTrack) {
       .find(Boolean);
 }
 
-function trackIdentity(track: NetflixTrack) {
-  const id = track.trackId ?? track.id ?? track.new_track_id;
-  if (id != null) return 'id:' + id;
-  return [
-    track.language ?? track.bcp47,
-    track.rawTrackType,
-    track.trackVariant,
-    track.isForcedNarrative,
-    track.isNoneTrack,
-  ].join('|');
-}
-
 function mergeTracks(previous: NetflixTrack[], incoming: NetflixTrack[]) {
   const merged = new Map(previous.map((track) => [trackIdentity(track), track]));
   for (const track of incoming) {
@@ -98,39 +59,6 @@ function mergeTracks(previous: NetflixTrack[], incoming: NetflixTrack[]) {
     merged.set(key, { ...earlier, ...track, ttDownloadables: downloads });
   }
   return [...merged.values()];
-}
-
-interface PlayerApp {
-  getAPI?: () => {
-    videoPlayer?: {
-      getAllPlayerSessionIds?: () => string[];
-      getVideoPlayerBySessionId?: (id: string) => {
-        getMovieId?: () => string | number;
-        getTimedTextTrackList?: () => NetflixTrack[];
-        getTimedTextTrack?: () => NetflixTrack | null;
-        setTimedTextTrack?: (track: NetflixTrack) => void | Promise<void>;
-      };
-    };
-  };
-  getState?: () => {
-    videoPlayer?: { cadmiumPlayerRepository?: { playersById?: Record<string, unknown> } };
-  };
-}
-
-function getPlayerTracks(episodeId: string) {
-  const playerApp = (window as Window & {
-    netflix?: { appContext?: { state?: { playerApp?: PlayerApp } } };
-  }).netflix?.appContext?.state?.playerApp;
-  const api = playerApp?.getAPI?.()?.videoPlayer;
-  const sessions = api?.getAllPlayerSessionIds?.() ?? [];
-  for (const session of [...sessions].reverse()) {
-    const player = api?.getVideoPlayerBySessionId?.(session);
-    if (!player || String(player.getMovieId?.() ?? '') !== episodeId) continue;
-
-    const state = playerApp?.getState?.()?.videoPlayer?.cadmiumPlayerRepository?.playersById?.[session];
-    const tracks = player.getTimedTextTrackList?.() ?? [];
-    return { session, player, state, offTrack: tracks.find((track) => track.isNoneTrack), tracks: tracks.filter(isDialogueTrack) };
-  }
 }
 
 function getLoadedTrackUrl(state: unknown, trackId: string | number): string | undefined {
@@ -156,63 +84,6 @@ function getLoadedTrackUrl(state: unknown, trackId: string | number): string | u
   }
 }
 
-async function requestMissingTrack(
-  episodeId: string,
-  track: NetflixTrack,
-  getResource: () => string | undefined,
-  signal: AbortSignal,
-  onLoading: () => void,
-  log: (stage: string, status?: Record<string, unknown>) => void,
-) {
-  const playback = getPlayerTracks(episodeId);
-  const player = playback?.player;
-  const active = player?.getTimedTextTrack?.();
-  const previous = active === null ? playback?.offTrack : active;
-  if (!player?.setTimedTextTrack || !previous || signal.aborted) {
-    log('Could not temporarily switch tracks', {
-      playerReady: Boolean(player?.setTimedTextTrack), hasOriginalTrack: Boolean(previous),
-      cancelled: signal.aborted,
-    });
-    return undefined;
-  }
-
-  const unmask = maskPrimarySubtitle();
-  try {
-    onLoading();
-    log('Temporarily switched tracks. Waiting for the subtitle URL', {
-      originalLanguage: previous.bcp47 ?? previous.language ?? previous.displayName,
-      targetLanguage: track.bcp47 ?? track.language ?? track.displayName,
-    });
-    await player.setTimedTextTrack(track);
-    for (let attempt = 0; attempt < 28 && !signal.aborted; attempt++) {
-      if (location.pathname !== `/watch/${episodeId}`) return undefined;
-      const resource = getResource();
-      if (resource) {
-        log('Received a subtitle URL after the temporary switch');
-        return resource;
-      }
-      await new Promise<void>((resolve) => window.setTimeout(resolve, 125));
-    }
-    log(signal.aborted ? 'Temporary track switch canceled' : 'Subtitle URL still unavailable after the temporary switch');
-  } finally {
-    try {
-      if (getPlayerTracks(episodeId)?.session === playback?.session) {
-        const current = player.getTimedTextTrack?.();
-        if (current && trackIdentity(current) === trackIdentity(track)) {
-          await player.setTimedTextTrack(previous);
-          log('Asked the player to restore the original primary track', {
-            originalLanguage: previous.bcp47 ?? previous.language ?? previous.displayName,
-          });
-          // Give Netflix's menu time to render the restored selection before revealing it.
-          await new Promise<void>((resolve) => window.setTimeout(resolve, 80));
-        }
-      }
-    } finally {
-      unmask();
-    }
-  }
-}
-
 export default defineContentScript({
   matches: ['https://netflix.com/*', 'https://www.netflix.com/*'],
   runAt: 'document_start',
@@ -222,7 +93,7 @@ export default defineContentScript({
     const parse = JSON.parse;
     const tracksByEpisode = new Map<string, NetflixTrack[]>();
     let activeRequest: AbortController | undefined;
-    let trackLoadQueue: Promise<string | undefined> = Promise.resolve(undefined);
+    const prepareTrack = createTrackPreparation();
 
     const inspectManifest = (value: unknown) => {
       if (!value || typeof value !== 'object') return;
@@ -414,15 +285,9 @@ export default defineContentScript({
               return trackId == null ? undefined : getLoadedTrackUrl(latest?.state, trackId);
             };
 
-            trackLoadQueue = trackLoadQueue.catch(() => undefined).then(() => {
-              if (controller.signal.aborted) return undefined;
-              const available = getResource();
-              if (available) return available;
-              return requestMissingTrack(episodeId, requestedTrack, getResource, controller.signal, () => {
-                send({ loading: true });
-              }, log);
-            });
-            resource = await trackLoadQueue;
+            resource = await prepareTrack(episodeId, requestedTrack, getResource, controller.signal, () => {
+              send({ loading: true });
+            }, log);
             if (controller.signal.aborted) return;
             if (resource) resolvedTrack = requestedTrack;
           }
