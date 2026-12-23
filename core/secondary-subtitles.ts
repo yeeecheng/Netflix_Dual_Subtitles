@@ -1,7 +1,8 @@
+import { isSubtitleDownloadResult } from './subtitle-download';
 import { subtitleDebugEnabled, subtitleLog } from './subtitle-debug';
 import {
   subtitleResultEvent, subtitleSelectionEvent, subtitleTracksReadyEvent,
-  type SubtitleResult, type SubtitleSelection,
+  isSubtitleResult, type SubtitleSelection,
 } from './subtitle-events';
 import { createSubtitleView } from './subtitle-view';
 import { parseTtml, type SubtitleCue } from './ttml';
@@ -72,7 +73,7 @@ export function startSecondarySubtitles(ctx: {
       label: choice?.label ?? '',
       language: choice?.language,
       requestId: ++requestId,
-      episodeId: selectedPath.split('/')[2],
+      episodeId: selectedPath.startsWith('/watch/') ? selectedPath.split('/')[2] : undefined,
     };
     if (choice) subtitleLog('info', 'Looking up subtitles', detail);
     window.dispatchEvent(new CustomEvent<SubtitleSelection>(subtitleSelectionEvent, { detail }));
@@ -167,9 +168,9 @@ export function startSecondarySubtitles(ctx: {
   };
 
   const onResult = async (event: Event) => {
-    const detail = (event as CustomEvent<SubtitleResult>).detail;
+    const detail: unknown = (event as CustomEvent<unknown>).detail;
     const current = load;
-    if (!current || !detail || detail.requestId !== requestId ||
+    if (!current || !isSubtitleResult(detail) || detail.requestId !== requestId ||
       selectedPath !== `/watch/${detail.episodeId}` || location.pathname !== selectedPath) return;
     if (detail.loading) {
       setNotice(browser.i18n.getMessage('loading', current.choice.label));
@@ -179,10 +180,13 @@ export function startSecondarySubtitles(ctx: {
     if (typeof detail.fallbackUrl === 'string') {
       subtitleLog('info', 'Retrying download in the extension background', { requestId: detail.requestId });
       try {
-        result = await browser.runtime.sendMessage({
+        const response: unknown = await browser.runtime.sendMessage({
           type: 'fetch-netflix-subtitle',
           url: detail.fallbackUrl,
-        }) ?? { error: 'No response from the background subtitle service' };
+        });
+        if (load !== current || detail.requestId !== requestId || location.pathname !== selectedPath) return;
+        result = isSubtitleDownloadResult(response)
+          ? response : { error: 'Invalid response from the background subtitle service' };
       } catch {
         result = { error: 'Background subtitle service unavailable. Reload the extension' };
       }

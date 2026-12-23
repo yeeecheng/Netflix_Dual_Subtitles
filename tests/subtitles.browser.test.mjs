@@ -48,7 +48,8 @@ async function setup(t, preference, responses = {}) {
     } else if (url.hostname === captionsHost) {
       const token = url.searchParams.get('t');
       requested.push(token);
-      const response = responses[token];
+      const response = typeof responses[token] === 'function'
+        ? await responses[token]() : responses[token];
       if (response === 'background') {
         await route.abort();
         return;
@@ -342,4 +343,54 @@ test('an on-demand secondary track can load while Netflix primary captions are o
   await menu.getByRole('button', { name: '印尼語', exact: true }).click();
   await page.getByText('111-id', { exact: true }).waitFor();
   assert.deepEqual(await page.evaluate(() => window.nativeTrackChanges.map(({ id }) => id)), ['id', 'off']);
+});
+
+test('malformed selection and result events do not interrupt a valid download', async (t) => {
+  const started = Promise.withResolvers();
+  const download = Promise.withResolvers();
+  t.after(() => download.resolve(''));
+  const { page, menu, open, errors } = await setup(t, undefined, {
+    '111-es': () => {
+      started.resolve();
+      return download.promise;
+    },
+  });
+  await open('111', [spanish]);
+  await page.evaluate(() => {
+    window.addEventListener('netflix-dual-subtitles:select', ({ detail }) => {
+      if (detail?.label) window.fixtureSelection = detail;
+    });
+  });
+  await menu.getByRole('button', { name: '西班牙語', exact: true }).click();
+  await started.promise;
+  await page.evaluate(() => {
+    const { requestId, episodeId } = window.fixtureSelection;
+    for (const detail of [null, { requestId: requestId + 1, label: {}, episodeId }]) {
+      window.dispatchEvent(new CustomEvent('netflix-dual-subtitles:select', { detail }));
+    }
+    for (const detail of [
+      { requestId, episodeId, xml: 42 },
+      { requestId, episodeId, fallbackUrl: 'https://example.com/' },
+      { requestId, episodeId, loading: 'yes' },
+    ]) {
+      window.dispatchEvent(new CustomEvent('netflix-dual-subtitles:result', { detail }));
+    }
+  });
+  download.resolve('<tt><body><p begin="1s" end="3s">valid subtitle</p></body></tt>');
+  await page.getByText('valid subtitle', { exact: true }).waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test('an oversized response keeps the previous subtitle and does not retry in the background', async (t) => {
+  const oversized = '<tt><body><p begin="1s" end="3s">' + 'x'.repeat(4 * 1024 * 1024) + '</p></body></tt>';
+  const { page, menu, open, requested, errors } = await setup(t, undefined, { '111-fr': oversized });
+  await open('111', [spanish, french]);
+  await menu.getByRole('button', { name: '西班牙語', exact: true }).click();
+  await page.getByText('111-es', { exact: true }).waitFor();
+  await menu.getByRole('button', { name: '法語', exact: true }).click();
+  await menu.getByRole('status').getByText('副字幕下載或讀取失敗，可再選一次。').waitFor();
+  await page.getByText('111-es', { exact: true }).waitFor();
+  assert.deepEqual(requested, ['111-es', '111-fr']);
+  assert.equal(await page.evaluate(() => window.pendingBackground.size), 0);
+  assert.deepEqual(errors, []);
 });

@@ -1,9 +1,10 @@
 import { subtitleLog } from '../core/subtitle-debug';
+import { downloadSubtitle, parseBackgroundSubtitleUrl, parseSubtitleUrl } from '../core/subtitle-download';
 import { maskPrimarySubtitle } from '../core/primary-subtitle-mask';
 
 import {
   subtitleResultEvent, subtitleSelectionEvent, subtitleTracksReadyEvent,
-  type SubtitleResult, type SubtitleSelection,
+  isSubtitleSelection, type SubtitleResult,
 } from '../core/subtitle-events';
 
 interface NetflixTrack {
@@ -36,10 +37,7 @@ function subtitleUrl(download?: SubtitleDownload) {
     ...(download.urls ?? []).map(({ url }) => url),
     ...Object.values(download.downloadUrls ?? {}),
   ];
-  return candidates.find((candidate) => {
-    const url = typeof candidate === 'string' ? URL.parse(candidate) : null;
-    return url?.protocol === 'https:' && url.hostname.endsWith('.nflxvideo.net');
-  });
+  return candidates.find((candidate) => parseSubtitleUrl(candidate));
 }
 
 function isDialogueTrack(track: NetflixTrack) {
@@ -289,11 +287,13 @@ export default defineContentScript({
     subtitleLog('info', 'Subtitle source script started');
 
     window.addEventListener(subtitleSelectionEvent, async (event) => {
+      const detail: unknown = (event as CustomEvent<unknown>).detail;
+      if (!isSubtitleSelection(detail)) return;
+      const { label, language: preferredLanguage, requestId, episodeId } = detail;
+      if (label && (!episodeId || location.pathname !== `/watch/${episodeId}`)) return;
       activeRequest?.abort();
-      const { label, language: preferredLanguage, requestId, episodeId } = (
-        event as CustomEvent<SubtitleSelection>
-      ).detail ?? {};
-      if (!label || !episodeId || location.pathname !== `/watch/${episodeId}`) return;
+      activeRequest = undefined;
+      if (!label || !episodeId) return;
       const controller = new AbortController();
       activeRequest = controller;
       const log = (stage: string, status?: Record<string, unknown>) => {
@@ -356,9 +356,12 @@ export default defineContentScript({
 
       let resolvedTrack: NetflixTrack | undefined;
       const send = (result: Omit<SubtitleResult, 'requestId' | 'episodeId' | 'language'>) => {
-        if (!controller.signal.aborted && location.pathname === `/watch/${episodeId}`) {
-          window.dispatchEvent(new CustomEvent<SubtitleResult>(subtitleResultEvent, { detail: { requestId, episodeId, language: resolvedTrack?.language ?? resolvedTrack?.bcp47, ...result } }));
-        }
+        if (activeRequest !== controller || controller.signal.aborted) return;
+        if (!result.loading) activeRequest = undefined;
+        if (location.pathname !== `/watch/${episodeId}`) return;
+        window.dispatchEvent(new CustomEvent<SubtitleResult>(subtitleResultEvent, {
+          detail: { requestId, episodeId, language: resolvedTrack?.language ?? resolvedTrack?.bcp47, ...result },
+        }));
       };
 
       const manifestTracks = findTracks(tracksByEpisode.get(episodeId) ?? []);
@@ -464,31 +467,24 @@ export default defineContentScript({
       }
 
       if (controller.signal.aborted) return;
-      try {
-        const url = new URL(resource);
-        if (url.protocol !== 'https:' || !url.hostname.endsWith('.nflxvideo.net')) {
-          throw new Error('Unexpected subtitle origin');
-        }
-        log('Received subtitle URL. Starting download', {
-          language: resolvedTrack?.language ?? resolvedTrack?.bcp47,
-          trackType: resolvedTrack?.rawTrackType,
-          trackVariant: resolvedTrack?.trackVariant,
-        });
-        send({ loading: true });
-        const response = await fetch(url, {
-          signal: controller.signal,
-          credentials: 'omit',
-          redirect: 'error',
-        });
-        log('Received subtitle server response', { httpStatus: response.status });
-        if (!response.ok) {
-          send({ error: `Subtitle server returned HTTP ${response.status}` });
-          return;
-        }
-        const xml = await response.text();
-        send({ xml });
-      } catch {
+      const url = parseSubtitleUrl(resource);
+      if (!url) {
+        send({ error: 'Unexpected subtitle origin' });
+        return;
+      }
+      log('Received subtitle URL. Starting download', {
+        language: resolvedTrack?.language ?? resolvedTrack?.bcp47,
+        trackType: resolvedTrack?.rawTrackType,
+        trackVariant: resolvedTrack?.trackVariant,
+      });
+      send({ loading: true });
+      const result = await downloadSubtitle(url, controller.signal);
+      if ('xml' in result) {
+        send({ xml: result.xml });
+      } else if (result.code === 'network' && parseBackgroundSubtitleUrl(resource)) {
         send({ fallbackUrl: resource });
+      } else {
+        send({ error: result.error });
       }
     });
   },
