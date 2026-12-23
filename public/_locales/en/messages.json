@@ -1,0 +1,108 @@
+{
+  "extensionName": {
+    "message": "Netflix Dual Subtitles"
+  },
+  "extensionDescription": {
+    "message": "Select and display a second subtitle track in the Netflix player."
+  },
+  "settingsTitle": {
+    "message": "Secondary subtitle settings"
+  },
+  "defaultValue": {
+    "message": "Default"
+  },
+  "settingsReadError": {
+    "message": "Could not load settings. Reopen this popup to retry."
+  },
+  "settingsSaveError": {
+    "message": "Could not save settings. Adjust the slider again to retry."
+  },
+  "fontSize": {
+    "message": "Font size"
+  },
+  "small": {
+    "message": "Small"
+  },
+  "large": {
+    "message": "Large"
+  },
+  "verticalPosition": {
+    "message": "Vertical position"
+  },
+  "top": {
+    "message": "Top"
+  },
+  "bottom": {
+    "message": "Bottom"
+  },
+  "backgroundTransparency": {
+    "message": "Background transparency"
+  },
+  "opaque": {
+    "message": "Opaque"
+  },
+  "transparent": {
+    "message": "Clear"
+  },
+  "primarySubtitles": {
+    "message": "Primary subtitles"
+  },
+  "secondarySubtitles": {
+    "message": "Secondary subtitles"
+  },
+  "off": {
+    "message": "Off"
+  },
+  "preferencePending": {
+    "message": "Selection saved. Subtitles for this episode have yet to load."
+  },
+  "loadTimeout": {
+    "message": "Secondary subtitles timed out. Select the language again to retry."
+  },
+  "loading": {
+    "message": "Loading secondary subtitles ($language$)…",
+    "placeholders": {
+      "language": {
+        "content": "$1"
+      }
+    }
+  },
+  "loadFailed": {
+    "message": "Could not load secondary subtitles. Select the language again to retry."
+  },
+  "languageUnavailable": {
+    "message": "This video has no $language$ subtitles.",
+    "placeholders": {
+      "language": {
+        "content": "$1"
+      }
+    }
+  },
+  "formatUnavailable": {
+    "message": "No supported text subtitle format is available for $language$.",
+    "placeholders": {
+      "language": {
+        "content": "$1"
+      }
+    }
+  },
+  "fileUnavailable": {
+    "message": "Netflix has yet to provide the $language$ subtitle file.",
+    "placeholders": {
+      "language": {
+        "content": "$1"
+      }
+    }
+  },
+  "trackUnavailable": {
+    "message": "Could not find the $language$ subtitle track.",
+    "placeholders": {
+      "language": {
+        "content": "$1"
+      }
+    }
+  },
+  "noActiveCue": {
+    "message": "Secondary subtitles loaded. No cue at this time."
+  }
+}

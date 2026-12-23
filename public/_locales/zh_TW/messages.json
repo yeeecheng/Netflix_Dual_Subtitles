@@ -1,0 +1,108 @@
+{
+  "extensionName": {
+    "message": "Netflix 雙字幕"
+  },
+  "extensionDescription": {
+    "message": "在 Netflix 播放器選單選擇並顯示第二條字幕"
+  },
+  "settingsTitle": {
+    "message": "副字幕設定"
+  },
+  "defaultValue": {
+    "message": "預設"
+  },
+  "settingsReadError": {
+    "message": "無法讀取設定，請重新開啟。"
+  },
+  "settingsSaveError": {
+    "message": "無法儲存設定，請再調整一次。"
+  },
+  "fontSize": {
+    "message": "字體大小"
+  },
+  "small": {
+    "message": "小"
+  },
+  "large": {
+    "message": "大"
+  },
+  "verticalPosition": {
+    "message": "垂直位置"
+  },
+  "top": {
+    "message": "靠上"
+  },
+  "bottom": {
+    "message": "靠下"
+  },
+  "backgroundTransparency": {
+    "message": "黑色底框透明度"
+  },
+  "opaque": {
+    "message": "黑底"
+  },
+  "transparent": {
+    "message": "透明"
+  },
+  "primarySubtitles": {
+    "message": "主字幕"
+  },
+  "secondarySubtitles": {
+    "message": "副字幕"
+  },
+  "off": {
+    "message": "關閉"
+  },
+  "preferencePending": {
+    "message": "已保留選擇，本集尚未載入"
+  },
+  "loadTimeout": {
+    "message": "副字幕載入逾時，可再選一次。"
+  },
+  "loading": {
+    "message": "正在載入副字幕：$language$",
+    "placeholders": {
+      "language": {
+        "content": "$1"
+      }
+    }
+  },
+  "loadFailed": {
+    "message": "副字幕下載或讀取失敗，可再選一次。"
+  },
+  "languageUnavailable": {
+    "message": "本影片未提供「$language$」副字幕。",
+    "placeholders": {
+      "language": {
+        "content": "$1"
+      }
+    }
+  },
+  "formatUnavailable": {
+    "message": "「$language$」目前沒有支援的文字字幕格式。",
+    "placeholders": {
+      "language": {
+        "content": "$1"
+      }
+    }
+  },
+  "fileUnavailable": {
+    "message": "Netflix 目前尚未提供「$language$」的字幕檔。",
+    "placeholders": {
+      "language": {
+        "content": "$1"
+      }
+    }
+  },
+  "trackUnavailable": {
+    "message": "目前找不到「$language$」的副字幕軌。",
+    "placeholders": {
+      "language": {
+        "content": "$1"
+      }
+    }
+  },
+  "noActiveCue": {
+    "message": "副字幕已載入，此刻無字幕"
+  }
+}
